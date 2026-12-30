@@ -193,6 +193,10 @@ input.f,select.f{font:inherit;color:var(--fg);background:var(--surface-2);border
 .bk-every{display:flex;gap:8px;align-items:center;font-size:13px;color:var(--muted)}
 .bk-every select{width:auto;padding:6px 10px}
 .tx.paused{opacity:.5}
+.find{position:relative}
+.find input{padding-right:46px;background:var(--surface);border-radius:12px}
+.find button{position:absolute;right:2px;top:50%;transform:translateY(-50%);width:42px;height:42px;border:0;background:none;color:var(--muted);font-size:16px}
+.tag.off{color:var(--muted)}
 .tag{display:inline-block;font-size:11px;font-weight:700;color:var(--accent);border:1px solid currentColor;border-radius:6px;padding:0 5px;margin-right:6px;line-height:16px}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(96px + env(safe-area-inset-bottom,0px));background:var(--fg);color:var(--bg);padding:9px 16px;border-radius:99px;font-size:14px;z-index:30}
 .summary{position:relative;overflow:hidden}
@@ -255,6 +259,16 @@ input.f,select.f{font:inherit;color:var(--fg);background:var(--surface-2);border
     </div>
   </div>
 
+  <div class="find" id="findBox">
+    <input id="q" class="f" type="text" inputmode="search" enterkeyhint="search" autocomplete="off" maxlength="40" placeholder="查詢消費，例如 串烤" aria-label="查詢消費">
+    <button type="button" id="qClear" aria-label="清除查詢" hidden>✕</button>
+  </div>
+  <section class="card" id="vFind" aria-label="查詢結果" hidden>
+    <h2>查詢結果 <small>全部月份</small></h2>
+    <p class="hint" id="findSum" role="status"></p>
+    <div id="findList"></div>
+  </section>
+
   <div class="view" id="vLedger">
   <section class="summary" aria-label="本月總覽">
     <button type="button" class="pig" id="pigL" aria-label="戳一下小豬"></button>
@@ -279,6 +293,7 @@ input.f,select.f{font:inherit;color:var(--fg);background:var(--surface-2);border
       <input id="budInput" class="f num" type="number" inputmode="numeric" min="0" placeholder="例如 20000">
       <button class="btn" style="flex:0 0 auto;padding-inline:18px" type="submit">儲存</button>
     </form>
+    <p class="hint" id="budSkip" hidden></p>
     <p class="hint" id="recHint" hidden></p>
   </section>
 
@@ -385,6 +400,7 @@ input.f,select.f{font:inherit;color:var(--fg);background:var(--surface-2);border
       <select id="recDay" class="f" aria-label="每月幾號" hidden></select>
       <input id="note" class="f" type="text" placeholder="備註（選填）" maxlength="60" aria-label="備註">
     </div>
+    <label class="sync" id="budRow"><input type="checkbox" id="inBud" checked> 算進每月預算</label>
     <label class="sync" id="pauseRow" hidden><input type="checkbox" id="paused"> 暫停（暫停期間不會自動記帳）</label>
     <p class="err" id="err" hidden></p>
     <div class="actions">
@@ -569,27 +585,29 @@ const LOCAL_MSG='目前是離線模式：資料只存在這支手機的瀏覽器
 /* ---------- render ---------- */
 function render(){
   $('monthLbl').textContent=cur.getFullYear()+' 年 '+(cur.getMonth()+1)+' 月';
-  let inc=0,exp=0;const by={};
-  txs.forEach(t=>{if(t.type==='inc')inc+=t.amount;else{exp+=t.amount;by[t.cat]=(by[t.cat]||0)+t.amount}});
+  let inc=0,exp=0,skip=0;const by={};
+  txs.forEach(t=>{if(t.type==='inc')inc+=t.amount;else{exp+=t.amount;if(t.nobud)skip+=t.amount;by[t.cat]=(by[t.cat]||0)+t.amount}});
   const bal=inc-exp;
   $('sBal').textContent=(bal<0?'−':'')+'NT$ '+fmt(Math.abs(bal));
   $('sInc').textContent=fmt(inc); $('sExp').textContent=fmt(exp);
   renderBackup();
 
   // budget
+  const used=exp-skip; // 只有勾選「算進每月預算」的支出
+  $('budSkip').hidden=!(skip>0&&budget>0);$('budSkip').textContent='另有 NT$ '+fmt(skip)+' 不算在預算裡';
   const bar=$('budBar');bar.className='';
   if(budget>0){
-    const p=exp/budget*100;
+    const p=used/budget*100;
     bar.style.width=Math.min(100,p)+'%';
     if(p>=100)bar.className='over';else if(p>=80)bar.className='near';
     $('budUsed').textContent='已用 '+Math.round(p)+'%（預算 '+fmt(budget)+'）';
-    const left=budget-exp;
+    const left=budget-used;
     $('budLeft').textContent=left>=0?'剩 '+fmt(left):'超支 '+fmt(-left);
     $('budLeft').style.color=left>=0?'':'var(--exp)';
   }else{bar.style.width='0%';$('budUsed').textContent='尚未設定預算';$('budLeft').textContent=''}
 
   // piggy mood
-  const pct=budget>0?exp/budget*100:0;
+  const pct=budget>0?used/budget*100:0;
   const mood=pct>=100?'cry':pct>=80?'worry':'happy';
   const key=!loaded?'':!txs.length?'empty':budget>0?mood:'nobud';
   if(mood!==pigLMood){pigLMood=mood;$('pigL').innerHTML=pigSVG(mood,0,'L')}
@@ -613,21 +631,26 @@ function render(){
   const list=$('list');list.textContent='';
   $('exportBtn').hidden=!txs.length;
   if(!txs.length){list.innerHTML='<div class="empty">'+(loaded?'點右下角的 ＋ 記下第一筆':'讀取中…')+'</div>';return}
+  drawDays(list,txs,false);
+}
+function drawDays(list,items,withYear){
   const days={};
-  txs.slice().sort((a,b)=>(b.date+b.created).localeCompare(a.date+a.created)).forEach(t=>{(days[t.date]=days[t.date]||[]).push(t)});
+  items.slice().sort((a,b)=>(b.date+b.created).localeCompare(a.date+a.created)).forEach(t=>{(days[t.date]=days[t.date]||[]).push(t)});
   Object.keys(days).sort().reverse().forEach(d=>{
     const g=document.createElement('div');g.className='day';
     const dt=new Date(d+'T00:00:00');
     let net=0;days[d].forEach(t=>net+=t.type==='inc'?t.amount:-t.amount);
     const h=document.createElement('div');h.className='day-h';
-    h.innerHTML='<span>'+(dt.getMonth()+1)+'/'+dt.getDate()+'（'+WD[dt.getDay()]+'）'+(d===ymd(new Date())?' 今天':'')+'</span><span class="num">'+(net<0?'−':'+')+fmt(Math.abs(net))+'</span>';
+    h.innerHTML='<span>'+(withYear?dt.getFullYear()+'/':'')+(dt.getMonth()+1)+'/'+dt.getDate()+'（'+WD[dt.getDay()]+'）'+(d===ymd(new Date())?' 今天':'')+'</span><span class="num">'+(net<0?'−':'+')+fmt(Math.abs(net))+'</span>';
     g.appendChild(h);
     days[d].forEach(t=>{
       const c=catOf(t.type,t.cat);const b=document.createElement('button');b.className='tx';b.type='button';
       b.innerHTML='<span class="ic" style="background:var('+c[2]+')">'+c[1][0]+'</span><span class="t"><b></b><small></small></span><span class="a num '+t.type+'">'+(t.type==='inc'?'+':'−')+fmt(t.amount)+'</span>';
       b.querySelector('b').textContent=c[1];
       const sm=b.querySelector('small');
-      if(t.rec){const tg=document.createElement('span');tg.className='tag';tg.textContent='固定';sm.appendChild(tg)}
+      const tag=(x,k)=>{const tg=document.createElement('span');tg.className='tag'+(k||'');tg.textContent=x;sm.appendChild(tg)};
+      if(t.rec)tag('固定');
+      if(t.type==='exp'&&t.nobud)tag('不算預算',' off');
       sm.appendChild(document.createTextNode([t.pay&&t.pay.label,t.note].filter(Boolean).join(' · ')||(t.type==='inc'?'收入':'支出')));
       b.addEventListener('click',()=>openSheet(t));
       g.appendChild(b);
@@ -635,6 +658,44 @@ function render(){
     list.appendChild(g);
   });
 }
+
+/* ---------- search ---------- */
+let allTxs=null,findErr=false,findSeq=0; // allTxs：查詢用的全部月份明細
+const norm=v=>String(v||'').normalize('NFKC').toLowerCase();
+const words=()=>norm($('q').value).split(/\s+/).filter(Boolean);
+const finding=()=>words().length>0;
+function matches(t,ws){
+  const text=norm([t.note,catOf(t.type,t.cat)[1],t.pay&&t.pay.label].filter(Boolean).join('\n'));
+  const md=(+t.date.slice(5,7))+'/'+(+t.date.slice(8,10));
+  return ws.every(w=>text.includes(w)||md===w||w.replace(/,/g,'')===String(t.amount));
+}
+async function loadFind(){
+  const my=++findSeq;findErr=false;
+  try{if(!store)throw new Error('no store');const a=await store.allTx();if(my!==findSeq)return;allTxs=a}
+  catch(e){if(my!==findSeq)return;findErr=!allTxs}
+  renderFind();
+}
+function patchFind(id,t){findSeq++;if(allTxs){allTxs=allTxs.filter(x=>x.id!==id);if(t)allTxs.push(t)}if(finding()){if(allTxs)renderFind();else loadFind()}}
+function layoutFind(){
+  const sv=view==='savings',on=!sv&&finding();
+  $('findBox').hidden=sv;$('vFind').hidden=!on;$('vLedger').hidden=sv||on;$('monthNav').hidden=sv||on;$('qClear').hidden=!$('q').value;
+}
+function renderFind(){
+  layoutFind();const ws=words();if(!ws.length)return;
+  const list=$('findList'),sum=$('findSum');list.textContent='';
+  if(!allTxs){sum.textContent=findErr?'讀取失敗，請確認網路後再查一次。':'查詢中…';return}
+  const hit=allTxs.filter(t=>matches(t,ws)).sort((a,b)=>(b.date+b.created).localeCompare(a.date+a.created));
+  if(!hit.length){sum.textContent='';list.innerHTML='<div class="empty">找不到符合的紀錄，換個關鍵字試試</div>';return}
+  const tot=k=>hit.filter(t=>t.type===k).reduce((s,t)=>s+t.amount,0),e=tot('exp'),i=tot('inc');
+  sum.textContent='找到 '+hit.length+' 筆'+(e?'，支出共 NT$ '+fmt(e):'')+(i?'，收入共 NT$ '+fmt(i):'')+(hit.length>200?'（只列出最近 200 筆）':'');
+  drawDays(list,hit.slice(0,200),true);
+}
+function onFind(){if(finding()&&!allTxs)loadFind();renderFind()}
+$('q').addEventListener('focus',()=>{if(store)loadFind()});
+$('q').addEventListener('input',e=>{if(e.isComposing){$('qClear').hidden=false;return}onFind()}); // 注音選字中先不查
+$('q').addEventListener('compositionend',onFind);
+$('q').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing)$('q').blur()});
+$('qClear').onclick=()=>{$('q').value='';renderFind()};
 
 /* ---------- sheet ---------- */
 let editing=null,type='exp',cat='food',delArmed=false;
@@ -647,7 +708,7 @@ function drawChips(){
   });
 }
 function setType(t){type=t;$('tExp').setAttribute('aria-pressed',String(t==='exp'));$('tInc').setAttribute('aria-pressed',String(t==='inc'));
-  if(!CATS[t].some(c=>c[0]===cat))cat=CATS[t][0][0];drawChips();drawPay()}
+  if(!CATS[t].some(c=>c[0]===cat))cat=CATS[t][0][0];$('budRow').hidden=t!=='exp';drawChips();drawPay()}
 
 /* ---------- payment method ---------- */
 let payKey='';
@@ -695,7 +756,7 @@ function openRec(r){
   $('amt').value=r?String(r.amount):'';
   $('note').value=r?(r.note||''):'';
   $('recDay').value=String(r?r.day:Math.min(new Date().getDate(),31));
-  $('paused').checked=!!(r&&r.paused);
+  $('paused').checked=!!(r&&r.paused);$('inBud').checked=!(r&&r.nobud);
   modeUI('rec');
   $('delBtn').hidden=!r;$('delBtn').textContent='刪除';$('delBtn').classList.remove('armed');
   $('saveBtn').textContent=r?'更新':'儲存';
@@ -707,6 +768,7 @@ function openSheet(t){
   $('sync').checked=t?!!t.synced||!(t.pay&&t.pay.acc):true;
   setType(t?t.type:'exp'); if(t){cat=t.cat;drawChips()}
   if(payKey&&!payOf(payKey)){if(t&&t.pay){/* keep old label even if account was removed */}else payKey='';drawPay()}
+  $('inBud').checked=!(t&&t.nobud);
   $('amt').value=t?String(t.amount):'';
   $('note').value=t?(t.note||''):'';
   const today=new Date();
@@ -729,7 +791,8 @@ let recs=[],recLoaded=false,catching=false;
 function renderRec(){
   const fixedExp=recs.filter(r=>!r.paused&&r.type==='exp').reduce((s,r)=>s+(Number(r.amount)||0),0);
   const h=$('recHint');h.hidden=!fixedExp;
-  h.textContent=fixedExp?'固定支出每月 NT$ '+fmt(fixedExp)+(budget>0?'，佔預算 '+Math.round(fixedExp/budget*100)+'%，可自由花的還有 '+fmt(Math.max(0,budget-fixedExp)):''):'';
+  const inB=recs.filter(r=>!r.paused&&r.type==='exp'&&!r.nobud).reduce((s,r)=>s+(Number(r.amount)||0),0);
+  h.textContent=fixedExp?'固定支出每月 NT$ '+fmt(fixedExp)+(budget>0?(!inB?'，都不算進預算':(inB<fixedExp?'，其中 '+fmt(inB)+' 算進預算':'')+'，佔預算 '+Math.round(inB/budget*100)+'%，可自由花的還有 '+fmt(Math.max(0,budget-inB))):''):'';
   const list=$('recList');list.textContent='';
   if(!recs.length){list.innerHTML='<div class="empty">房租、訂閱、薪水這類每月固定的，加進來就會自動記帳</div>';return}
   recs.slice().sort((a,b)=>(!!a.paused-!!b.paused)||(a.day-b.day)).forEach(r=>{
@@ -751,7 +814,7 @@ async function catchUp(){
         const d=dueDate(m,r.day);if(d>today)break;
         const id='r_'+r.id+'_'+m.replace('-','');
         if(!(await store.getTx(id))){
-          const tx={id,type:r.type,cat:r.cat,amount:r.amount,date:d,month:m,note:r.note||'',pay:r.pay||null,synced:!!r.synced,created:new Date().toISOString(),rec:r.id};
+          const tx={id,type:r.type,cat:r.cat,amount:r.amount,date:d,month:m,note:r.note||'',pay:r.pay||null,synced:!!r.synced,nobud:!!r.nobud,created:new Date().toISOString(),rec:r.id};
           await store.save(tx);posted.push(tx);deltas.push([deltaOf(tx),1]);
         }
         last=m;m=addM(m,1);
@@ -856,7 +919,7 @@ $('cancelBtn').onclick=closeSheet;$('scrim').onclick=closeSheet;
 let view='ledger';
 function showView(v){
   view=v==='savings'?'savings':'ledger';const s=view==='savings';
-  $('vLedger').hidden=s;$('vSave').hidden=!s;$('monthNav').hidden=s;
+  $('vSave').hidden=!s;layoutFind();
   $('tabLedger').setAttribute('aria-selected',String(!s));$('tabSave').setAttribute('aria-selected',String(s));
   $('fab').setAttribute('aria-label',s?'新增帳戶':'記一筆');
 }
@@ -880,7 +943,7 @@ $('sheet').addEventListener('submit',async e=>{
     const r=Object.assign({},recEdit||{},{id:recEdit?recEdit.id:('r'+Date.now().toString(36)+Math.random().toString(36).slice(2,5)),
       type,cat,amount,day,note:$('note').value.trim(),
       pay:rsel?{acc:rsel.acc,label:rsel.label}:(recEdit&&recEdit.pay&&payKey?recEdit.pay:null),
-      synced:!!(rsel&&rsel.acc&&$('sync').checked),paused:$('paused').checked});
+      synced:!!(rsel&&rsel.acc&&$('sync').checked),paused:$('paused').checked,nobud:type==='exp'&&!$('inBud').checked});
     if(!wasRec){r.start=day>=now.getDate()?cm:addM(cm,1);r.last=null}
     else if(wasRec.paused&&!r.paused){r.last=day>=now.getDate()?addM(cm,-1):cm}
     busy=true;$('saveBtn').disabled=true;
@@ -895,6 +958,7 @@ $('sheet').addEventListener('submit',async e=>{
     type,cat,amount,date,month:date.slice(0,7),note:$('note').value.trim(),created:editing?editing.created:new Date().toISOString()};
   const sel=payOf(payKey);
   t.pay=sel?{acc:sel.acc,label:sel.label}:(editing&&editing.pay&&payKey&&(editing.pay.acc||('l:'+editing.pay.label))===payKey?editing.pay:null);
+  t.nobud=type==='exp'&&!$('inBud').checked;
   t.synced=!!(t.pay&&t.pay.acc&&sel&&$('sync').checked);
   try{localStorage.setItem('ledger.lastPay',payKey)}catch(e){}
   busy=true;$('saveBtn').disabled=true;
@@ -902,11 +966,11 @@ $('sheet').addEventListener('submit',async e=>{
   try{await store.save(t);
     let synced='';
     try{await applyDeltas([[deltaOf(old),-1],[deltaOf(t),1]]);if(t.synced)synced=' · '+t.pay.label+' 餘額已更新'}catch(x){synced=' · 帳戶餘額沒更新到'}
-    closeSheet();
+    closeSheet();patchFind(t.id,t);
     if(wasEdit)toast('已更新'+synced);
     else{toast(pick(type==='inc'?TOAST_INC:TOAST_EXP)+' '+(type==='inc'?'+':'−')+fmt(amount)+synced);
       if(type==='inc')coins(14);else floaty('−'+fmt(amount));bounce($('pigL'))}
-    if(t.month!==monthKey()){cur=new Date(t.date.slice(0,4),Number(t.date.slice(5,7))-1,1);subscribe()}}
+    if(t.month!==monthKey()&&!(wasEdit&&finding())){cur=new Date(t.date.slice(0,4),Number(t.date.slice(5,7))-1,1);subscribe()}}
   catch(x){err.textContent=x&&x.code==='quota_exceeded'?'儲存空間已滿，請刪除部分舊資料。':'儲存失敗，請檢查網路後再試一次。';err.hidden=false}
   finally{busy=false;$('saveBtn').disabled=false}
 });
@@ -919,7 +983,7 @@ $('delBtn').onclick=async()=>{
   }
   try{const old=editing;await store.remove(old.id);let m='已刪除';
     try{await applyDeltas([[deltaOf(old),-1]]);if(deltaOf(old))m+=' · '+old.pay.label+' 餘額已還原'}catch(x){m+=' · 帳戶餘額沒還原到'}
-    closeSheet();toast(m)}catch(x){$('err').textContent='刪除失敗，請再試一次。';$('err').hidden=false}
+    closeSheet();patchFind(old.id);toast(m)}catch(x){$('err').textContent='刪除失敗，請再試一次。';$('err').hidden=false}
 };
 
 /* ---------- month + budget ---------- */
@@ -1005,6 +1069,7 @@ $('rsGo').onclick=async()=>{
   try{if(d.profile){profileObj=Object.assign({},profileObj,{budget:Number(d.profile.budget)||0,goal:Number(d.profile.goal)||0});
     await store.setProfile(profileObj);budget=profileObj.budget;goal=profileObj.goal}}catch(x){fail++}
   go.disabled=false;$('rsCancel').disabled=false;go.textContent='確定還原';$('rsBox').hidden=true;pendingRestore=null;
+  allTxs=null;if(finding())loadFind();
   render();renderAcc();renderRec();
   if(fail)toast('還原完成，但有 '+fail+' 筆沒寫入，可以再還原一次');else{toast('還原完成！');coins(20)}
 };
@@ -1024,7 +1089,7 @@ async function saveFile(name,blob){
   document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),5000);return true;
 }
 $('exportBtn').onclick=async()=>{
-  const rows=[['日期','類型','分類','金額','付款方式','備註']].concat(txs.slice().sort((a,b)=>a.date.localeCompare(b.date)).map(t=>[t.date,t.type==='inc'?'收入':'支出',catOf(t.type,t.cat)[1],t.amount,(t.pay&&t.pay.label)||'',t.note||'']));
+  const rows=[['日期','類型','分類','金額','付款方式','備註','算進預算']].concat(txs.slice().sort((a,b)=>a.date.localeCompare(b.date)).map(t=>[t.date,t.type==='inc'?'收入':'支出',catOf(t.type,t.cat)[1],t.amount,(t.pay&&t.pay.label)||'',t.note||'',t.type==='exp'?(t.nobud?'否':'是'):'']));
   const csv='﻿'+rows.map(r=>r.map(v=>{v=String(v);return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v}).join(',')).join('\n');
   try{await saveFile('記帳-'+monthKey()+'.csv',new Blob([csv],{type:'text/csv'}))}catch(x){}
 };
@@ -1044,7 +1109,7 @@ render();renderAcc();renderRec();
 $('recAdd').onclick=()=>openRec();
 /* ---------- Firebase login ---------- */
 /* ---------- 新版本提示：每次改版時，把 APP_VERSION 和 version.txt 一起加 1 ---------- */
-const APP_VERSION='5';
+const APP_VERSION='6';
 async function checkUpdate(){
   try{const r=await fetch('version.txt?t='+Date.now(),{cache:'no-store'});if(!r.ok)return;
     const v=(await r.text()).trim();if(!v||v===APP_VERSION)return;
